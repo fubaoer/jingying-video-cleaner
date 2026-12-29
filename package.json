@@ -1,0 +1,19 @@
+{
+  "name": "jingying-video-cleaner",
+  "version": "1.0.0",
+  "private": true,
+  "description": "Local video downloader and watermark cleaner",
+  "main": "server.js",
+  "scripts": {
+    "start": "node scripts/ensure-ytdlp.js && node server.js",
+    "dev": "node scripts/ensure-ytdlp.js && node --watch server.js",
+    "test": "node --test"
+  },
+  "engines": {
+    "node": ">=20"
+  },
+  "dependencies": {
+    "lucide": "^1.96.0",
+    "playwright-core": "^1.66.1"
+  }
+}

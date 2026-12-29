@@ -1,0 +1,398 @@
+<!doctype html>
+<html lang="zh-CN">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <meta name="color-scheme" content="light" />
+    <title>净影 · 视频下载与去水印</title>
+    <link rel="icon" href="/favicon.svg" type="image/svg+xml" />
+    <link rel="stylesheet" href="/styles.css?v=7" />
+  </head>
+  <body>
+    <div class="app-shell">
+      <header class="topbar">
+        <div class="brand" aria-label="净影">
+          <span class="brand-mark"><i data-lucide="scan-line"></i></span>
+          <span class="brand-name">净影</span>
+          <span class="brand-tag">LOCAL</span>
+        </div>
+
+        <div class="tool-health" aria-label="本地组件状态">
+          <span class="health-item" id="ffmpegHealth">
+            <span class="health-dot"></span>
+            <span>FFmpeg</span>
+          </span>
+          <span class="health-item" id="ytdlpHealth">
+            <span class="health-dot"></span>
+            <span>yt-dlp</span>
+          </span>
+          <span class="health-item" id="wechatHealth">
+            <span class="health-dot"></span>
+            <span>视频号</span>
+          </span>
+        </div>
+
+        <div class="privacy-mark">
+          <i data-lucide="shield-check"></i>
+          <span>文件仅在本机处理</span>
+        </div>
+      </header>
+
+      <main class="workspace">
+        <aside class="source-panel">
+          <div class="section-heading">
+            <span class="section-index">01</span>
+            <div>
+              <p>来源</p>
+              <h1>视频地址</h1>
+            </div>
+          </div>
+
+          <form class="url-form" id="sourceForm">
+            <label class="field-label" for="videoUrl">视频链接或分享文案</label>
+            <div class="url-control">
+              <i data-lucide="link-2"></i>
+              <input
+                id="videoUrl"
+                name="url"
+                type="text"
+                inputmode="url"
+                autocomplete="url"
+                placeholder="粘贴视频链接或分享文案"
+                required
+              />
+            </div>
+            <button class="button primary full" id="inspectButton" type="submit">
+              <i data-lucide="search"></i>
+              <span>解析视频</span>
+            </button>
+          </form>
+
+          <section class="channel-download" aria-labelledby="channelDownloadTitle">
+            <div class="channel-download-heading">
+              <span class="channel-download-icon"><i data-lucide="video"></i></span>
+              <div>
+                <b id="channelDownloadTitle">微信视频号</b>
+                <small>先在电脑微信中播放目标视频</small>
+              </div>
+            </div>
+            <label class="channel-title-field" for="wechatTitleHint">
+              <span>标题片段</span>
+              <input
+                id="wechatTitleHint"
+                type="text"
+                autocomplete="off"
+                maxlength="80"
+                placeholder="可选，填写视频标题中的几个字"
+              />
+            </label>
+            <button class="button secondary full" id="wechatDownloadButton" type="button" disabled>
+              <i data-lucide="download"></i>
+              <span>下载当前视频号视频</span>
+            </button>
+          </section>
+
+          <details class="advanced-options">
+            <summary>
+              <span>高级选项</span>
+              <i data-lucide="chevron-down"></i>
+            </summary>
+            <label class="field-label" for="browserCookies">浏览器登录态（可选）</label>
+            <div class="select-wrap">
+              <select id="browserCookies">
+                <option value="">自动获取抖音匿名 Cookie</option>
+                <option value="edge">Microsoft Edge</option>
+                <option value="chrome">Google Chrome</option>
+                <option value="firefox">Firefox</option>
+                <option value="brave">Brave</option>
+              </select>
+              <i data-lucide="chevrons-up-down"></i>
+            </div>
+          </details>
+
+          <section class="inspect-result is-hidden" id="inspectResult" aria-live="polite">
+            <div class="media-summary">
+              <div class="summary-thumb" id="summaryThumb">
+                <i data-lucide="film"></i>
+              </div>
+              <div class="summary-copy">
+                <p class="summary-source" id="summarySource">视频</p>
+                <h2 id="summaryTitle">等待解析</h2>
+              </div>
+            </div>
+            <div class="meta-row">
+              <span><i data-lucide="clock-3"></i><b id="summaryDuration">--:--</b></span>
+              <span><i data-lucide="monitor"></i><b id="summaryResolution">--</b></span>
+            </div>
+            <label class="download-option" id="autoWatermarkOption">
+              <input id="autoRemoveWatermark" type="checkbox" checked />
+              <span class="switch-track"><span></span></span>
+              <span class="download-option-copy">
+                <b>下载时去除水印</b>
+                <small>自动使用无水印片源</small>
+              </span>
+            </label>
+            <button class="button accent full" id="downloadButton" type="button">
+              <i data-lucide="download"></i>
+              <span>下载无水印视频</span>
+            </button>
+          </section>
+
+          <section class="task-progress is-hidden" id="downloadProgress" aria-live="polite">
+            <div class="task-progress-head">
+              <span id="downloadStatus">准备下载</span>
+              <b id="downloadPercent">1%</b>
+            </div>
+            <div class="progress-track">
+              <span id="downloadBar"></span>
+            </div>
+            <button class="text-button danger" id="cancelDownloadButton" type="button">
+              取消下载
+            </button>
+          </section>
+
+          <section class="library-section">
+            <div class="library-heading">
+              <span>最近文件</span>
+              <div class="library-tools">
+                <button
+                  class="icon-button subtle library-clear-all"
+                  id="clearLibraryButton"
+                  type="button"
+                  title="清理全部视频"
+                  disabled
+                >
+                  <i data-lucide="trash-2"></i>
+                </button>
+                <button class="icon-button subtle" id="refreshLibraryButton" type="button" title="刷新文件">
+                  <i data-lucide="refresh-cw"></i>
+                </button>
+              </div>
+            </div>
+            <div class="library-list" id="libraryList"></div>
+            <div class="library-empty" id="libraryEmpty">
+              <i data-lucide="archive"></i>
+              <span>暂无下载记录</span>
+            </div>
+          </section>
+        </aside>
+
+        <section class="stage-panel">
+          <div class="stage-topbar">
+            <div class="stage-title-wrap">
+              <span class="stage-overline">预览</span>
+              <h2 id="stageTitle">尚未选择视频</h2>
+            </div>
+            <div class="stage-badges">
+              <span class="stage-badge" id="stageResolution">--</span>
+              <span class="stage-badge is-hidden" id="resultBadge">
+                <i data-lucide="sparkles"></i>
+                <span>已处理</span>
+              </span>
+              <button
+                class="stage-download-button is-hidden"
+                id="browserDownloadButton"
+                type="button"
+                title="浏览器下载"
+                aria-label="浏览器下载当前视频"
+              >
+                <i data-lucide="download"></i>
+              </button>
+            </div>
+          </div>
+
+          <div class="player-area" id="playerArea">
+            <div class="player-empty" id="playerEmpty">
+              <span class="empty-icon"><i data-lucide="scan-search"></i></span>
+              <strong>尚未选择视频</strong>
+              <span>无预览内容</span>
+            </div>
+
+            <div class="video-frame is-hidden" id="videoFrame">
+              <video id="video" playsinline preload="metadata"></video>
+              <div class="selection-layer" id="selectionLayer" aria-label="水印框选区域">
+                <div class="selection-box is-hidden" id="selectionBox">
+                  <span class="selection-label">水印区域</span>
+                  <span class="selection-handle nw" data-handle="nw"></span>
+                  <span class="selection-handle n" data-handle="n"></span>
+                  <span class="selection-handle ne" data-handle="ne"></span>
+                  <span class="selection-handle e" data-handle="e"></span>
+                  <span class="selection-handle se" data-handle="se"></span>
+                  <span class="selection-handle s" data-handle="s"></span>
+                  <span class="selection-handle sw" data-handle="sw"></span>
+                  <span class="selection-handle w" data-handle="w"></span>
+                </div>
+              </div>
+            </div>
+          </div>
+
+          <div class="transport" id="transport">
+            <button class="icon-button transport-play" id="playButton" type="button" title="播放" disabled>
+              <i data-lucide="play"></i>
+            </button>
+            <span class="timecode" id="currentTime">00:00</span>
+            <input
+              class="seek-range"
+              id="seekRange"
+              type="range"
+              min="0"
+              max="1000"
+              value="0"
+              aria-label="播放进度"
+              disabled
+            />
+            <span class="timecode muted" id="totalTime">00:00</span>
+            <button class="icon-button" id="muteButton" type="button" title="静音" disabled>
+              <i data-lucide="volume-2"></i>
+            </button>
+            <button class="icon-button" id="fullscreenButton" type="button" title="全屏" disabled>
+              <i data-lucide="maximize"></i>
+            </button>
+          </div>
+        </section>
+
+        <aside class="inspector-panel">
+          <div class="section-heading compact">
+            <span class="section-index">02</span>
+            <div>
+              <p>处理</p>
+              <h2>水印区域</h2>
+            </div>
+          </div>
+
+          <div class="inspector-disabled" id="inspectorDisabled">
+            <i data-lucide="mouse-pointer-2"></i>
+            <span>尚未选择视频</span>
+          </div>
+
+          <div class="inspector-content is-hidden" id="inspectorContent">
+            <div class="selection-status">
+              <span class="selection-color"></span>
+              <span id="selectionStatusText">尚未框选</span>
+              <button id="clearSelectionButton" type="button">清除</button>
+            </div>
+
+            <div class="coordinate-grid">
+              <label>
+                <span>X</span>
+                <input id="areaX" type="number" min="1" step="1" value="0" />
+              </label>
+              <label>
+                <span>Y</span>
+                <input id="areaY" type="number" min="1" step="1" value="0" />
+              </label>
+              <label>
+                <span>宽</span>
+                <input id="areaWidth" type="number" min="2" step="1" value="0" />
+              </label>
+              <label>
+                <span>高</span>
+                <input id="areaHeight" type="number" min="2" step="1" value="0" />
+              </label>
+            </div>
+
+            <div class="inspector-block">
+              <label class="field-label">快速定位</label>
+              <div class="preset-grid">
+                <button type="button" data-preset="top-left">左上</button>
+                <button type="button" data-preset="top-right">右上</button>
+                <button type="button" data-preset="bottom-left">左下</button>
+                <button type="button" data-preset="bottom-right">右下</button>
+              </div>
+            </div>
+
+            <div class="inspector-block">
+              <label class="field-label">处理方式</label>
+              <div class="segmented-control" role="radiogroup" aria-label="处理方式">
+                <label>
+                  <input type="radio" name="method" value="delogo" checked />
+                  <span><i data-lucide="wand-sparkles"></i>智能修复</span>
+                </label>
+                <label>
+                  <input type="radio" name="method" value="blur" />
+                  <span><i data-lucide="droplets"></i>模糊遮盖</span>
+                </label>
+              </div>
+            </div>
+
+            <button class="button accent full process-button" id="cleanButton" type="button" disabled>
+              <i data-lucide="sparkles"></i>
+              <span>去除水印</span>
+            </button>
+
+            <section class="task-progress clean-progress is-hidden" id="cleanProgress" aria-live="polite">
+              <div class="task-progress-head">
+                <span id="cleanStatus">正在处理</span>
+                <b id="cleanPercent">0%</b>
+              </div>
+              <div class="progress-track">
+                <span id="cleanBar"></span>
+              </div>
+              <button class="text-button danger" id="cancelCleanButton" type="button">
+                取消处理
+              </button>
+            </section>
+
+            <section class="result-section is-hidden" id="resultSection">
+              <div class="result-title">
+                <span><i data-lucide="circle-check"></i></span>
+                <div>
+                  <b>处理完成</b>
+                  <p id="resultMeta">输出文件已保存到本机</p>
+                </div>
+              </div>
+              <div class="result-actions">
+                <button class="button secondary full" id="previewResultButton" type="button">
+                  <i data-lucide="eye"></i>
+                  <span>预览结果</span>
+                </button>
+                <a class="button primary full" id="downloadResultButton" href="#" download>
+                  <i data-lucide="download"></i>
+                  <span>导出视频</span>
+                </a>
+                <button class="button ghost full" id="openFolderButton" type="button">
+                  <i data-lucide="folder-open"></i>
+                  <span>打开文件位置</span>
+                </button>
+              </div>
+            </section>
+          </div>
+
+          <div class="rights-note">
+            <i data-lucide="shield-check"></i>
+            <span>仅处理你拥有版权或已获授权的内容。</span>
+          </div>
+        </aside>
+      </main>
+    </div>
+
+    <div class="toast" id="toast" role="status" aria-live="polite"></div>
+
+    <div class="modal-backdrop is-hidden" id="deleteDialog">
+      <section
+        class="confirm-dialog"
+        role="dialog"
+        aria-modal="true"
+        aria-labelledby="deleteDialogTitle"
+        aria-describedby="deleteDialogDescription"
+      >
+        <span class="confirm-dialog-icon"><i data-lucide="trash-2"></i></span>
+        <p class="confirm-dialog-kicker">清理文件</p>
+        <h2 id="deleteDialogTitle">删除这个视频？</h2>
+        <p id="deleteDialogDescription">
+          <b id="deleteDialogName"></b><span id="deleteDialogSuffix"></span>
+        </p>
+        <div class="confirm-dialog-actions">
+          <button class="button secondary" id="cancelDeleteButton" type="button">取消</button>
+          <button class="button danger-solid" id="confirmDeleteButton" type="button">
+            <i data-lucide="trash-2"></i>
+            <span>确认删除</span>
+          </button>
+        </div>
+      </section>
+    </div>
+
+    <script src="/vendor/lucide.js?v=1"></script>
+    <script src="/app.js?v=12"></script>
+  </body>
+</html>

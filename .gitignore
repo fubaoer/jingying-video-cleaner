@@ -1,0 +1,12 @@
+node_modules/
+vendor/
+.playwright-cli/
+bin/yt-dlp*
+storage/downloads/*
+storage/outputs/*
+storage/.cookies/
+storage/launcher.log
+!storage/downloads/.gitkeep
+!storage/outputs/.gitkeep
+output/
+*.log
