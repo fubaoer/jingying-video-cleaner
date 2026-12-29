@@ -69,3 +69,9 @@ test/                Node.js 单元测试
 ```powershell
 npm test
 ```
+
+## 分享给其他人
+
+安装、协作者邀请、常见问题和安全边界请阅读 [SHARING.md](SHARING.md)。
+
+如果要把安装任务交给 Codex、ChatGPT 或其他能够操作本地电脑的 AI，可以直接复制 [AI_DEPLOY_PROMPT.md](AI_DEPLOY_PROMPT.md) 中的提示词。
