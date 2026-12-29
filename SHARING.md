@@ -4,14 +4,13 @@
 
 ## 分享方式
 
-当前仓库是私有的。最稳妥的方式是：
+当前仓库已经公开。直接把下面的仓库地址和 AI 提示词发给对方即可：
 
 1. 打开 https://github.com/fubaoer/jingying-video-cleaner
-2. 进入 `Settings` > `Collaborators`
-3. 邀请对方使用的 GitHub 账号
-4. 对方接受邀请后，把仓库地址和 [AI_DEPLOY_PROMPT.md](AI_DEPLOY_PROMPT.md) 一起发给对方
+2. 把仓库地址和 [AI_DEPLOY_PROMPT.md](AI_DEPLOY_PROMPT.md) 一起发给对方
+3. 对方可以直接使用 `git clone` 或 GitHub 页面上的 `Download ZIP` 获取代码
 
-不要把 GitHub 密码、访问令牌或本机的 Cookie 文件发给别人。对方只需要仓库访问权限。
+公开仓库不包含任何人的 Cookie、下载视频或本地存储。不要把 GitHub 密码、访问令牌或本机 Cookie 文件发给别人。
 
 ## 对方电脑需要什么
 
