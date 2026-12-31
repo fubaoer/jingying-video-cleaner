@@ -1,5 +1,7 @@
 "use strict";
 
+const GALLERY_ARCHIVE_THRESHOLD = 10;
+
 const state = {
   inspection: null,
   inspectionUrl: "",
@@ -16,6 +18,8 @@ const state = {
   deleteTarget: null,
   deleteReturnFocus: null,
   deleting: false,
+  pendingGalleryDownload: null,
+  downloadDialogReturnFocus: null,
 };
 
 const $ = (selector) => document.querySelector(selector);
@@ -52,6 +56,8 @@ const elements = {
   browserDownloadButton: $("#browserDownloadButton"),
   playerArea: $("#playerArea"),
   playerEmpty: $("#playerEmpty"),
+  galleryFrame: $("#galleryFrame"),
+  galleryGrid: $("#galleryGrid"),
   videoFrame: $("#videoFrame"),
   video: $("#video"),
   selectionLayer: $("#selectionLayer"),
@@ -62,7 +68,9 @@ const elements = {
   totalTime: $("#totalTime"),
   muteButton: $("#muteButton"),
   fullscreenButton: $("#fullscreenButton"),
+  transport: $("#transport"),
   inspectorDisabled: $("#inspectorDisabled"),
+  inspectorDisabledText: $("#inspectorDisabledText"),
   inspectorContent: $("#inspectorContent"),
   selectionStatusText: $("#selectionStatusText"),
   clearSelectionButton: $("#clearSelectionButton"),
@@ -87,6 +95,11 @@ const elements = {
   deleteDialogSuffix: $("#deleteDialogSuffix"),
   cancelDeleteButton: $("#cancelDeleteButton"),
   confirmDeleteButton: $("#confirmDeleteButton"),
+  downloadDialog: $("#downloadDialog"),
+  downloadDialogName: $("#downloadDialogName"),
+  downloadDialogSuffix: $("#downloadDialogSuffix"),
+  cancelDownloadDialogButton: $("#cancelDownloadDialogButton"),
+  confirmDownloadDialogButton: $("#confirmDownloadDialogButton"),
   ffmpegHealth: $("#ffmpegHealth"),
   ytdlpHealth: $("#ytdlpHealth"),
   wechatHealth: $("#wechatHealth"),
@@ -202,6 +215,48 @@ function detailLine(source, uploader) {
   return [source, uploader].filter(Boolean).join(" · ") || "视频";
 }
 
+function galleryCountLabel(mediaCount, animatedCount) {
+  const count = Math.max(0, Number(mediaCount) || 0);
+  const animated = Math.max(0, Number(animatedCount) || 0);
+  if (!count) return "多图";
+  if (animated > 0 && animated === count) return `${count} 张动图`;
+  if (animated > 0) return `${count} 项 · ${animated} 张动图`;
+  return `${count} 张图片`;
+}
+
+function itemGalleryLabel(item) {
+  return galleryCountLabel(item?.mediaCount, item?.animatedCount);
+}
+
+function isGalleryInspection(inspection) {
+  return inspection?.kind === "gallery";
+}
+
+function shouldArchiveGallery(item) {
+  return (
+    item?.kind === "gallery" &&
+    (Number(item.mediaCount) || 0) > GALLERY_ARCHIVE_THRESHOLD
+  );
+}
+
+function galleryDownloadLabel(mediaCount) {
+  const count = Math.max(1, Number(mediaCount) || 1);
+  return count > GALLERY_ARCHIVE_THRESHOLD
+    ? `打包下载 ${count} 项`
+    : `下载全部 ${count} 项`;
+}
+
+function downloadCompletionMessage(item) {
+  if (item?.kind !== "gallery") {
+    return "已交给浏览器下载，可在浏览器下载目录中查看。";
+  }
+  const count = Math.max(1, Number(item.mediaCount) || 1);
+  if (shouldArchiveGallery(item)) {
+    return `共 ${count} 项，已打包后交给浏览器下载。`;
+  }
+  return `已开始逐个下载 ${count} 个文件；如浏览器提示，请允许下载多个文件。`;
+}
+
 async function loadHealth() {
   try {
     const health = await api("/api/health");
@@ -239,20 +294,30 @@ async function loadHealth() {
 function renderInspection(inspection) {
   state.inspection = inspection;
   state.inspectionUrl = elements.videoUrl.value.trim();
+  const gallery = isGalleryInspection(inspection);
   elements.inspectResult.classList.remove("is-hidden");
   elements.summaryTitle.textContent = inspection.title || "未命名视频";
-  elements.summarySource.textContent = detailLine(inspection.extractor, inspection.uploader);
-  elements.summaryDuration.textContent = formatDuration(inspection.duration);
-  elements.summaryResolution.textContent = resolutionLabel(
-    inspection.width,
-    inspection.height
-  );
+  elements.summarySource.textContent = gallery
+    ? [
+        inspection.extractor,
+        inspection.uploader,
+        galleryCountLabel(inspection.mediaCount, inspection.animatedCount),
+      ]
+        .filter(Boolean)
+        .join(" · ")
+    : detailLine(inspection.extractor, inspection.uploader);
+  elements.summaryDuration.textContent = gallery
+    ? galleryCountLabel(inspection.mediaCount, inspection.animatedCount)
+    : formatDuration(inspection.duration);
+  elements.summaryResolution.textContent = gallery
+    ? "多图"
+    : resolutionLabel(inspection.width, inspection.height);
   const supportsAutoWatermark = inspection.extractor === "Douyin";
   elements.autoWatermarkOption.classList.toggle("is-hidden", !supportsAutoWatermark);
   elements.autoRemoveWatermark.checked = supportsAutoWatermark;
   updateDownloadButtonLabel();
   updateDownloadControls();
-  elements.summaryThumb.innerHTML = `<i data-lucide="film"></i>`;
+  elements.summaryThumb.innerHTML = `<i data-lucide="${gallery ? "images" : "film"}"></i>`;
   refreshIcons(elements.summaryThumb);
 
   if (inspection.thumbnail) {
@@ -261,7 +326,7 @@ function renderInspection(inspection) {
     image.referrerPolicy = "no-referrer";
     image.src = inspection.thumbnail;
     image.addEventListener("error", () => {
-      elements.summaryThumb.innerHTML = `<i data-lucide="film"></i>`;
+      elements.summaryThumb.innerHTML = `<i data-lucide="${gallery ? "images" : "film"}"></i>`;
       refreshIcons(elements.summaryThumb);
     });
     elements.summaryThumb.replaceChildren(image);
@@ -276,6 +341,12 @@ function autoWatermarkEnabled() {
 }
 
 function updateDownloadButtonLabel() {
+  if (isGalleryInspection(state.inspection)) {
+    elements.downloadButton.querySelector("span").textContent = galleryDownloadLabel(
+      state.inspection.mediaCount
+    );
+    return;
+  }
   elements.downloadButton.querySelector("span").textContent = autoWatermarkEnabled()
     ? "下载无水印视频"
     : "下载视频";
@@ -316,7 +387,7 @@ async function inspectSource(event) {
   } finally {
     setActionButton(elements.inspectButton, {
       icon: "search",
-      label: "解析视频",
+      label: "解析内容",
       disabled: state.health?.ytdlp?.available === false,
     });
   }
@@ -354,18 +425,90 @@ async function pollJob(jobId, onUpdate) {
 
 function triggerBrowserDownload(item) {
   if (!item?.id) return;
+  const gallery = item.kind === "gallery";
+  if (gallery && !shouldArchiveGallery(item)) {
+    const mediaList = Array.isArray(item.media) ? item.media : [];
+    mediaList.forEach((media, index) => {
+      setTimeout(() => {
+        const anchor = document.createElement("a");
+        anchor.href = `/api/download-source?id=${encodeURIComponent(
+          item.id
+        )}&file=${encodeURIComponent(media.file)}`;
+        anchor.download = "";
+        anchor.style.display = "none";
+        document.body.append(anchor);
+        anchor.click();
+        anchor.remove();
+      }, index * 220);
+    });
+    return;
+  }
+
   const anchor = document.createElement("a");
-  anchor.href = `/api/download-source?id=${encodeURIComponent(item.id)}`;
-  anchor.download = `${item.title}${item.watermarkFree ? "-无水印" : "-原片"}.mp4`;
+  anchor.href = gallery
+    ? `/api/download-archive?id=${encodeURIComponent(item.id)}`
+    : `/api/download-source?id=${encodeURIComponent(item.id)}`;
+  anchor.download = gallery
+    ? `${item.title}.zip`
+    : `${item.title}${item.watermarkFree ? "-无水印" : "-原片"}.mp4`;
   anchor.style.display = "none";
   document.body.append(anchor);
   anchor.click();
   anchor.remove();
 }
 
+function needsMultiDownloadConfirmation(item) {
+  return (
+    item?.kind === "gallery" &&
+    (Number(item.mediaCount) || 0) > 1 &&
+    !shouldArchiveGallery(item)
+  );
+}
+
+function openDownloadDialog(item, trigger = null) {
+  state.pendingGalleryDownload = item;
+  state.downloadDialogReturnFocus = trigger || document.activeElement;
+  elements.downloadDialogName.textContent = `“${item.title}”`;
+  elements.downloadDialogSuffix.textContent = `，将下载 ${
+    item.mediaCount
+  } 个独立文件，不会生成压缩包。`;
+  elements.downloadDialog.classList.remove("is-hidden");
+  document.body.classList.add("modal-open");
+  requestAnimationFrame(() => elements.confirmDownloadDialogButton.focus());
+}
+
+function closeDownloadDialog({ restoreFocus = true } = {}) {
+  elements.downloadDialog.classList.add("is-hidden");
+  document.body.classList.remove("modal-open");
+  state.pendingGalleryDownload = null;
+  if (restoreFocus) state.downloadDialogReturnFocus?.focus?.();
+  state.downloadDialogReturnFocus = null;
+}
+
+function requestBrowserDownload(item, trigger = null) {
+  if (!item?.id) return;
+  if (needsMultiDownloadConfirmation(item)) {
+    openDownloadDialog(item, trigger);
+    return;
+  }
+  triggerBrowserDownload(item);
+  showToast(downloadCompletionMessage(item));
+}
+
+function confirmPendingDownload() {
+  const item = state.pendingGalleryDownload;
+  if (!item) return;
+  elements.downloadDialog.classList.add("is-hidden");
+  document.body.classList.remove("modal-open");
+  state.pendingGalleryDownload = null;
+  state.downloadDialogReturnFocus = null;
+  triggerBrowserDownload(item);
+  showToast(downloadCompletionMessage(item));
+}
+
 async function startDownload() {
   if (!state.inspection) {
-    showToast("请先解析视频地址。", "error");
+    showToast("请先解析内容地址。", "error");
     return;
   }
   if (state.downloadJob) return;
@@ -403,8 +546,7 @@ async function startDownload() {
     const item = state.items.find((entry) => entry.id === finishedJob.downloadId);
     if (item) {
       selectItem(item);
-      setTimeout(() => triggerBrowserDownload(item), 250);
-      showToast("已交给浏览器下载，可在浏览器下载目录中查看。");
+      setTimeout(() => requestBrowserDownload(item), 250);
     }
     setProgress("download", finishedJob);
   } catch (error) {
@@ -412,9 +554,14 @@ async function startDownload() {
   } finally {
     state.downloadJob = null;
     elements.cancelDownloadButton.disabled = false;
+    const gallery = isGalleryInspection(state.inspection);
     setActionButton(elements.downloadButton, {
       icon: "download",
-      label: autoWatermarkEnabled() ? "下载无水印视频" : "下载视频",
+      label: gallery
+        ? galleryDownloadLabel(state.inspection?.mediaCount)
+        : autoWatermarkEnabled()
+          ? "下载无水印视频"
+          : "下载视频",
     });
     updateDownloadControls();
     setTimeout(() => {
@@ -458,9 +605,8 @@ async function startWechatDownload() {
     const item = state.items.find((entry) => entry.id === finishedJob.downloadId);
     if (!item) throw new Error("下载完成，但没有找到视频记录");
     selectItem(item);
-    setTimeout(() => triggerBrowserDownload(item), 250);
+    setTimeout(() => requestBrowserDownload(item), 250);
     setProgress("download", finishedJob);
-    showToast("视频号视频已交给浏览器下载。");
   } catch (error) {
     if (!error.cancelled) showToast(error.message, "error");
   } finally {
@@ -521,7 +667,9 @@ function createLibraryItem(item) {
   const title = document.createElement("b");
   title.textContent = item.title;
   const meta = document.createElement("span");
-  meta.textContent = `${formatDate(item.createdAt)} · ${formatDuration(item.duration)}`;
+  meta.textContent = `${formatDate(item.createdAt)} · ${
+    item.kind === "gallery" ? itemGalleryLabel(item) : formatDuration(item.duration)
+  }`;
   copy.append(title, meta);
 
   const status = document.createElement("span");
@@ -591,7 +739,10 @@ function clearCurrentVideo() {
   state.viewingResult = false;
   state.mediaDimensions = null;
   elements.videoFrame.classList.add("is-hidden");
+  elements.galleryFrame.classList.add("is-hidden");
+  elements.galleryGrid.replaceChildren();
   elements.playerEmpty.classList.remove("is-hidden");
+  elements.transport.classList.remove("is-hidden");
   elements.selectionBox.classList.add("is-hidden");
   elements.resultBadge.classList.add("is-hidden");
   elements.browserDownloadButton.classList.add("is-hidden");
@@ -603,6 +754,7 @@ function clearCurrentVideo() {
   elements.seekRange.style.setProperty("--seek", "0%");
   elements.resultSection.classList.add("is-hidden");
   elements.cleanProgress.classList.add("is-hidden");
+  elements.inspectorDisabledText.textContent = "尚未选择视频";
   updateMediaActions(false);
   renderSelection();
   renderResult();
@@ -911,10 +1063,15 @@ function updateSelectionFromInputs() {
 
 function updateInspector() {
   const hasCurrent = Boolean(state.current);
-  elements.inspectorDisabled.classList.toggle("is-hidden", hasCurrent);
-  elements.inspectorContent.classList.toggle("is-hidden", !hasCurrent);
+  const gallery = state.current?.kind === "gallery";
+  const canInspect = hasCurrent && !gallery;
+  elements.inspectorDisabled.classList.toggle("is-hidden", canInspect);
+  elements.inspectorContent.classList.toggle("is-hidden", !canInspect);
+  elements.inspectorDisabledText.textContent = gallery
+    ? "多图作品无需框选水印"
+    : "尚未选择视频";
   const canProcess =
-    hasCurrent &&
+    canInspect &&
     Boolean(state.selection) &&
     !state.viewingResult &&
     !state.cleanJob &&
@@ -923,19 +1080,19 @@ function updateInspector() {
   elements.clearSelectionButton.disabled = !state.selection || state.viewingResult;
   [elements.areaX, elements.areaY, elements.areaWidth, elements.areaHeight].forEach(
     (input) => {
-      input.disabled = !hasCurrent || state.viewingResult;
+      input.disabled = !canInspect || state.viewingResult;
     }
   );
   $$(".preset-grid button").forEach((button) => {
-    button.disabled = !hasCurrent || state.viewingResult;
+    button.disabled = !canInspect || state.viewingResult;
   });
   $$('input[name="method"]').forEach((input) => {
-    input.disabled = !hasCurrent || Boolean(state.cleanJob);
+    input.disabled = !canInspect || Boolean(state.cleanJob);
   });
 }
 
 function fitVideoFrame() {
-  if (!state.current) return;
+  if (!state.current || state.current.kind === "gallery") return;
   const { width: sourceWidth, height: sourceHeight } = currentSourceDimensions();
   const ratio = sourceWidth / Math.max(1, sourceHeight);
   const style = getComputedStyle(elements.playerArea);
@@ -1016,6 +1173,9 @@ function setResultPreviewButton() {
 
 function updateStageVideo(item, output = null) {
   const source = output?.url || item.url;
+  elements.galleryFrame.classList.add("is-hidden");
+  elements.galleryGrid.replaceChildren();
+  elements.transport.classList.remove("is-hidden");
   state.mediaDimensions = {
     width: Number(output?.width || item.width) || 0,
     height: Number(output?.height || item.height) || 0,
@@ -1029,6 +1189,8 @@ function updateStageVideo(item, output = null) {
   elements.resultBadge.classList.toggle("is-hidden", !showWatermarkBadge);
   elements.resultBadge.querySelector("span").textContent = output ? "已处理" : "无水印";
   elements.browserDownloadButton.classList.remove("is-hidden");
+  elements.browserDownloadButton.title = "浏览器下载";
+  elements.browserDownloadButton.setAttribute("aria-label", "浏览器下载当前视频");
   elements.selectionLayer.classList.toggle("disabled", Boolean(output));
   elements.selectionBox.classList.toggle("is-hidden", Boolean(output));
   elements.stageResolution.classList.remove("is-hidden");
@@ -1040,13 +1202,92 @@ function updateStageVideo(item, output = null) {
   updateMediaActions(true);
 }
 
+function updateStageGallery(item) {
+  elements.video.pause();
+  elements.video.removeAttribute("src");
+  elements.video.load();
+  elements.videoFrame.classList.add("is-hidden");
+  elements.playerEmpty.classList.add("is-hidden");
+  elements.transport.classList.add("is-hidden");
+  elements.galleryFrame.classList.remove("is-hidden");
+  elements.selectionBox.classList.add("is-hidden");
+  elements.resultBadge.classList.toggle("is-hidden", !item.watermarkFree);
+  elements.resultBadge.querySelector("span").textContent = "无水印";
+  elements.browserDownloadButton.classList.remove("is-hidden");
+  const archive = shouldArchiveGallery(item);
+  const downloadTitle = archive
+    ? `打包下载全部 ${item.mediaCount} 项`
+    : `逐个下载全部 ${item.mediaCount} 项`;
+  elements.browserDownloadButton.title = downloadTitle;
+  elements.browserDownloadButton.setAttribute(
+    "aria-label",
+    downloadTitle
+  );
+  elements.stageResolution.classList.remove("is-hidden");
+  elements.stageTitle.textContent = item.title;
+  elements.stageResolution.textContent = itemGalleryLabel(item);
+  state.mediaDimensions = null;
+  updateMediaActions(false);
+
+  const reduceMotion = window.matchMedia?.("(prefers-reduced-motion: reduce)")?.matches;
+  const tiles = (item.media || []).map((media, index) => {
+    const tile = document.createElement("div");
+    tile.className = "gallery-item";
+
+    let preview;
+    if (media.type === "video") {
+      preview = document.createElement("video");
+      preview.muted = true;
+      preview.loop = true;
+      preview.playsInline = true;
+      preview.preload = "metadata";
+      preview.src = media.url;
+      if (!reduceMotion) preview.autoplay = true;
+      preview.addEventListener("click", () => {
+        if (preview.paused) preview.play().catch(() => {});
+        else preview.pause();
+      });
+      preview.title = preview.paused ? "播放动图" : "暂停动图";
+    } else {
+      preview = document.createElement("img");
+      preview.src = media.url;
+      preview.alt = `图片 ${index + 1}`;
+      preview.loading = "lazy";
+    }
+
+    const kind = document.createElement("span");
+    kind.className = "gallery-item-kind";
+    const typeLabel = media.type === "image" ? "图片" : media.animated ? "动图" : "视频";
+    kind.textContent = `${typeLabel} ${String(index + 1).padStart(2, "0")}`;
+
+    const downloadLink = document.createElement("a");
+    downloadLink.className = "gallery-item-download";
+    downloadLink.href = `/api/download-source?id=${encodeURIComponent(item.id)}&file=${encodeURIComponent(
+      media.file
+    )}`;
+    downloadLink.download = "";
+    downloadLink.title = `下载${typeLabel} ${String(index + 1).padStart(2, "0")}`;
+    downloadLink.setAttribute(
+      "aria-label",
+      `下载${typeLabel} ${String(index + 1).padStart(2, "0")}`
+    );
+    downloadLink.innerHTML = `<i data-lucide="download"></i>`;
+
+    tile.append(preview, kind, downloadLink);
+    return tile;
+  });
+  elements.galleryGrid.replaceChildren(...tiles);
+  refreshIcons(elements.galleryGrid);
+}
+
 function selectItem(item) {
   state.current = item;
   state.selection = null;
   state.viewingResult = false;
   elements.drag = null;
   renderLibrary();
-  updateStageVideo(item);
+  if (item.kind === "gallery") updateStageGallery(item);
+  else updateStageVideo(item);
   renderResult();
   renderSelection();
   updateInspector();
@@ -1055,7 +1296,7 @@ function selectItem(item) {
 
 function toggleResultPreview() {
   const output = state.current?.outputs?.at(-1);
-  if (!state.current || !output) return;
+  if (!state.current || state.current.kind === "gallery" || !output) return;
 
   state.viewingResult = !state.viewingResult;
   updateStageVideo(state.current, state.viewingResult ? output : null);
@@ -1179,7 +1420,7 @@ function bindEvents() {
   });
   elements.wechatDownloadButton.addEventListener("click", startWechatDownload);
   elements.browserDownloadButton.addEventListener("click", () =>
-    triggerBrowserDownload(state.current)
+    requestBrowserDownload(state.current, elements.browserDownloadButton)
   );
   elements.autoRemoveWatermark.addEventListener("change", updateDownloadButtonLabel);
   elements.cancelDownloadButton.addEventListener("click", cancelDownload);
@@ -1192,8 +1433,18 @@ function bindEvents() {
   elements.deleteDialog.addEventListener("click", (event) => {
     if (event.target === elements.deleteDialog) closeDeleteDialog();
   });
+  elements.cancelDownloadDialogButton.addEventListener("click", () =>
+    closeDownloadDialog()
+  );
+  elements.confirmDownloadDialogButton.addEventListener("click", confirmPendingDownload);
+  elements.downloadDialog.addEventListener("click", (event) => {
+    if (event.target === elements.downloadDialog) closeDownloadDialog();
+  });
   document.addEventListener("keydown", (event) => {
-    if (event.key === "Escape" && !elements.deleteDialog.classList.contains("is-hidden")) {
+    if (event.key !== "Escape") return;
+    if (!elements.downloadDialog.classList.contains("is-hidden")) {
+      closeDownloadDialog();
+    } else if (!elements.deleteDialog.classList.contains("is-hidden")) {
       closeDeleteDialog();
     }
   });
@@ -1217,7 +1468,9 @@ function bindEvents() {
   elements.video.addEventListener("durationchange", updateTransport);
   elements.video.addEventListener("volumechange", setMuteIcon);
   elements.video.addEventListener("error", () => {
-    if (state.current) showToast("当前视频无法在浏览器中预览，但仍可下载或处理。", "error");
+    if (state.current?.kind !== "gallery") {
+      showToast("当前视频无法在浏览器中预览，但仍可下载或处理。", "error");
+    }
   });
 
   elements.playButton.addEventListener("click", () => {

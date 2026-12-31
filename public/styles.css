@@ -1134,6 +1134,111 @@ svg {
   font-size: 9.5px;
 }
 
+.gallery-frame {
+  width: 100%;
+  height: 100%;
+  overflow: auto;
+  padding: 2px;
+  scrollbar-color: #384138 transparent;
+  scrollbar-width: thin;
+}
+
+.gallery-grid {
+  width: 100%;
+  max-width: 800px;
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(160px, 1fr));
+  align-content: start;
+  gap: 12px;
+  margin: 0 auto;
+}
+
+.gallery-item {
+  position: relative;
+  overflow: hidden;
+  aspect-ratio: 3 / 4;
+  background: #080b09;
+  border: 1px solid #2d352e;
+  border-radius: 6px;
+  box-shadow: 0 10px 28px rgb(0 0 0 / 30%);
+}
+
+.gallery-item::after {
+  position: absolute;
+  inset: 0;
+  z-index: 1;
+  background: linear-gradient(
+    to bottom,
+    rgb(0 0 0 / 42%),
+    transparent 26%,
+    transparent 72%,
+    rgb(0 0 0 / 48%)
+  );
+  pointer-events: none;
+  content: "";
+}
+
+.gallery-item img,
+.gallery-item video {
+  width: 100%;
+  height: 100%;
+  display: block;
+  object-fit: cover;
+  background: #000;
+}
+
+.gallery-item-kind {
+  position: absolute;
+  top: 8px;
+  left: 8px;
+  z-index: 2;
+  display: inline-flex;
+  align-items: center;
+  min-height: 22px;
+  padding: 0 7px;
+  color: #eef3eb;
+  background: rgb(13 17 14 / 78%);
+  border: 1px solid rgb(255 255 255 / 12%);
+  border-radius: 4px;
+  font-family: "Cascadia Code", Consolas, monospace;
+  font-size: 8.5px;
+  font-weight: 650;
+  letter-spacing: 0.03em;
+  backdrop-filter: blur(6px);
+}
+
+.gallery-item-download {
+  position: absolute;
+  top: 8px;
+  right: 8px;
+  z-index: 2;
+  width: 28px;
+  height: 28px;
+  display: grid;
+  place-items: center;
+  color: #f1f5ef;
+  background: rgb(13 17 14 / 78%);
+  border: 1px solid rgb(255 255 255 / 12%);
+  border-radius: 5px;
+  text-decoration: none;
+  backdrop-filter: blur(6px);
+  transition:
+    color 140ms ease,
+    background 140ms ease,
+    border-color 140ms ease;
+}
+
+.gallery-item-download:hover {
+  color: var(--accent-ink);
+  background: var(--accent);
+  border-color: var(--accent);
+}
+
+.gallery-item-download svg {
+  width: 14px;
+  height: 14px;
+}
+
 .video-frame {
   position: relative;
   flex: none;
@@ -1732,6 +1837,38 @@ svg {
   margin-top: 20px;
 }
 
+.download-confirm-dialog .confirm-dialog-icon {
+  color: var(--accent-ink);
+  background: #f2f7e9;
+  border-color: #dbe8c7;
+}
+
+.download-confirm-dialog .confirm-dialog-kicker {
+  color: #657955;
+}
+
+.download-confirm-hint {
+  display: flex;
+  align-items: flex-start;
+  gap: 8px;
+  margin-top: 14px;
+  padding: 10px 11px;
+  color: #5b6855;
+  background: #f5f8ef;
+  border: 1px solid #dfe7d5;
+  border-radius: 6px;
+  font-size: 10.5px;
+  line-height: 1.6;
+}
+
+.download-confirm-hint svg {
+  width: 15px;
+  height: 15px;
+  flex: 0 0 15px;
+  margin-top: 1px;
+  color: #7d9166;
+}
+
 .button.danger-solid {
   color: #fff8f5;
   background: var(--danger);
@@ -1851,6 +1988,21 @@ svg {
   .player-area {
     min-height: 320px;
     padding: 13px;
+  }
+
+  .gallery-grid {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+    gap: 8px;
+  }
+
+  .gallery-item-kind {
+    top: 6px;
+    left: 6px;
+  }
+
+  .gallery-item-download {
+    top: 6px;
+    right: 6px;
   }
 
   .transport {

@@ -6,6 +6,7 @@ const fsp = require("node:fs/promises");
 const path = require("node:path");
 const crypto = require("node:crypto");
 const { spawn, execFile } = require("node:child_process");
+const archiver = require("archiver");
 const {
   buildVideoFilters,
   extractUrlFromText,
@@ -15,7 +16,8 @@ const {
   safeSubpath,
   summarizeProcessError,
 } = require("./src/utils");
-const { isDouyinUrl, resolveDouyinVideo } = require("./src/douyin-cookies");
+const { isDouyinUrl, resolveDouyinMedia } = require("./src/douyin-cookies");
+const { isXiaohongshuUrl, resolveXiaohongshuNote } = require("./src/xiaohongshu");
 const {
   buildWechatCaptureArgs,
   friendlyWechatError,
@@ -275,21 +277,72 @@ function normalizeInspection(info) {
     webpageUrl: String(info.webpage_url || info.original_url || "").slice(0, 2000),
     width: Number(info.width) || 0,
     height: Number(info.height) || 0,
+    kind: "video",
+    mediaCount: 1,
+    animatedCount: 0,
   };
+}
+
+function providerLabel(meta) {
+  if (meta?.extractor === "Douyin") return "抖音";
+  if (meta?.extractor === "Xiaohongshu") return "小红书";
+  return "平台";
+}
+
+function mediaKindLabel(media) {
+  if (media?.type === "image") return "图片";
+  return media?.animated ? "动图" : "视频";
+}
+
+function gallerySummary(inspection) {
+  const count = Math.max(0, Number(inspection?.mediaCount) || 0);
+  const animated = Math.max(0, Number(inspection?.animatedCount) || 0);
+  if (!count) return "多图";
+  if (animated > 0 && animated === count) return `${count} 张动图`;
+  if (animated > 0) return `${count} 项 · ${animated} 张动图`;
+  return `${count} 张图片`;
+}
+
+function extensionFromUrl(url, fallback = "bin") {
+  try {
+    const pathname = new URL(url).pathname;
+    const match = pathname.match(/\.([a-z0-9]{2,5})$/i);
+    return match ? match[1].toLowerCase() : fallback;
+  } catch {
+    return fallback;
+  }
+}
+
+function safeFilePart(value, fallback = "media") {
+  const cleaned = String(value || "")
+    .replace(/[<>:"/\\|?*\u0000-\u001f]/g, "_")
+    .replace(/\s+/g, " ")
+    .trim()
+    .slice(0, 80);
+  return cleaned || fallback;
 }
 
 async function inspectUrl(rawUrl, browser) {
   const url = extractUrlFromText(rawUrl);
   if (!isSafeRemoteUrl(url, ALLOW_LOCAL_URLS)) {
-    throw new HttpError(400, "请输入有效的公网 HTTP 或 HTTPS 视频地址");
+    throw new HttpError(400, "请输入有效的公网 HTTP 或 HTTPS 内容地址");
   }
 
   if (isDouyinUrl(url)) {
     try {
-      const resolved = await resolveDouyinVideo(url);
+      const resolved = await resolveDouyinMedia(url);
       return resolved.inspection;
     } catch (error) {
-      throw new HttpError(422, `抖音视频解析失败：${error.message}`);
+      throw new HttpError(422, `抖音解析失败：${error.message}`);
+    }
+  }
+
+  if (isXiaohongshuUrl(url)) {
+    try {
+      const resolved = await resolveXiaohongshuNote(url);
+      return resolved.inspection;
+    } catch (error) {
+      throw new HttpError(422, `小红书解析失败：${error.message}`);
     }
   }
 
@@ -391,42 +444,78 @@ async function libraryItems() {
   for (const entry of entries) {
     if (!entry.isDirectory()) continue;
     const meta = await readMeta(entry.name);
-    if (!meta?.sourceFile) continue;
+    if (!meta) continue;
 
-    let sourcePath;
-    try {
-      sourcePath = safeSubpath(DOWNLOAD_DIR, path.join(entry.name, meta.sourceFile));
-      const stat = await fsp.stat(sourcePath);
-      if (!stat.isFile()) continue;
-      records.push({
-        id: entry.name,
-        title: cleanTitle(meta.title),
-        uploader: meta.uploader || "",
-        extractor: meta.extractor || "",
-        duration: Number(meta.duration) || 0,
-        width: Number(meta.width) || 0,
-        height: Number(meta.height) || 0,
-        watermarkFree: Boolean(meta.watermarkFree ?? meta.extractor === "Douyin"),
-        thumbnail: meta.thumbnail || "",
-        createdAt: meta.createdAt,
-        file: meta.sourceFile,
-        url: `/media/downloads/${encodeURIComponent(entry.name)}/${encodeURIComponent(
-          meta.sourceFile
-        )}`,
-        outputs: Array.isArray(meta.outputs)
-          ? meta.outputs
-              .filter((output) => output?.file)
-              .map((output) => ({
-                ...output,
-                url: `/media/outputs/${encodeURIComponent(entry.name)}/${encodeURIComponent(
-                  output.file
-                )}`,
-              }))
-          : [],
-      });
-    } catch {
-      continue;
+    const rawMedia =
+      Array.isArray(meta.media) && meta.media.length
+        ? meta.media
+        : meta.sourceFile
+          ? [
+              {
+                file: meta.sourceFile,
+                type: "video",
+                animated: false,
+                width: Number(meta.width) || 0,
+                height: Number(meta.height) || 0,
+                duration: Number(meta.duration) || 0,
+              },
+            ]
+          : [];
+    const media = [];
+    for (const item of rawMedia) {
+      const file = path.basename(String(item?.file || ""));
+      if (!file) continue;
+      try {
+        const sourcePath = safeSubpath(DOWNLOAD_DIR, path.join(entry.name, file));
+        const stat = await fsp.stat(sourcePath);
+        if (!stat.isFile()) continue;
+        media.push({
+          file,
+          type: item.type === "image" ? "image" : "video",
+          animated: Boolean(item.animated),
+          width: Number(item.width) || 0,
+          height: Number(item.height) || 0,
+          duration: Number(item.duration) || 0,
+          size: stat.size,
+          url: `/media/downloads/${encodeURIComponent(entry.name)}/${encodeURIComponent(
+            file
+          )}`,
+        });
+      } catch {
+        continue;
+      }
     }
+    if (!media.length) continue;
+
+    const kind = meta.kind === "gallery" || media.length > 1 ? "gallery" : "video";
+    records.push({
+      id: entry.name,
+      kind,
+      title: cleanTitle(meta.title),
+      uploader: meta.uploader || "",
+      extractor: meta.extractor || "",
+      duration: Number(meta.duration) || 0,
+      width: Number(meta.width) || 0,
+      height: Number(meta.height) || 0,
+      watermarkFree: Boolean(meta.watermarkFree ?? meta.extractor === "Douyin"),
+      thumbnail: meta.thumbnail || (media[0].type === "image" ? media[0].url : ""),
+      createdAt: meta.createdAt,
+      file: media[0].file,
+      url: media[0].url,
+      mediaCount: media.length,
+      animatedCount: media.filter((item) => item.animated).length,
+      media,
+      outputs: Array.isArray(meta.outputs)
+        ? meta.outputs
+            .filter((output) => output?.file)
+            .map((output) => ({
+              ...output,
+              url: `/media/outputs/${encodeURIComponent(entry.name)}/${encodeURIComponent(
+                output.file
+              )}`,
+            }))
+        : [],
+    });
   }
 
   return records.sort((a, b) => String(b.createdAt).localeCompare(String(a.createdAt)));
@@ -460,27 +549,23 @@ function formatMegabytes(bytes) {
   return `${megabytes.toFixed(megabytes >= 100 ? 0 : 1)} MB`;
 }
 
-async function downloadDouyinMedia(job, directory, meta, resolved) {
-  const controller = new AbortController();
-  job.downloadController = controller;
-  const partialPath = path.join(directory, "source.mp4.part");
-  const finalPath = path.join(directory, "source.mp4");
-
+async function downloadRemoteMedia(job, directory, media, fileName, onProgress) {
+  const partialPath = path.join(directory, `${fileName}.part`);
+  const finalPath = path.join(directory, fileName);
   try {
-    const response = await fetch(resolved.media.url, {
-      headers: resolved.media.headers,
+    const response = await fetch(media.url, {
+      headers: media.headers,
       redirect: "follow",
-      signal: controller.signal,
+      signal: job.downloadController.signal,
     });
     if (!response.ok || !response.body) {
-      throw new Error(`抖音视频下载失败（HTTP ${response.status}）`);
+      throw new Error(`HTTP ${response.status}`);
     }
 
     const totalBytes = Number(response.headers.get("content-length")) || 0;
     const file = await fsp.open(partialPath, "w");
     const reader = response.body.getReader();
     let downloadedBytes = 0;
-
     try {
       while (true) {
         const { done, value } = await reader.read();
@@ -489,26 +574,79 @@ async function downloadDouyinMedia(job, directory, meta, resolved) {
         const chunk = Buffer.from(value);
         await file.write(chunk);
         downloadedBytes += chunk.length;
-        const progress = totalBytes
-          ? Math.min(99, Math.max(1, Math.round((downloadedBytes / totalBytes) * 100)))
-          : Math.min(99, Math.max(1, Math.round(downloadedBytes / (1024 * 1024))));
-        updateJob(job, {
-          progress,
-          message: totalBytes
-            ? `${formatMegabytes(downloadedBytes)} / ${formatMegabytes(totalBytes)}`
-            : `已下载 ${formatMegabytes(downloadedBytes)}`,
+        const percent = totalBytes
+          ? Math.min(100, (downloadedBytes / totalBytes) * 100)
+          : Math.min(99, downloadedBytes / (1024 * 1024));
+        onProgress?.({
+          percent,
+          downloadedBytes,
+          totalBytes,
         });
       }
     } finally {
       await file.close();
     }
 
+    const stat = await fsp.stat(partialPath);
+    if (!stat.size) throw new Error("下载到的文件为空");
     await fsp.rename(partialPath, finalPath);
-    const video = await probeVideo(finalPath);
+    return { finalPath, size: stat.size };
+  } catch (error) {
+    await fsp.rm(partialPath, { force: true }).catch(() => {});
+    throw error;
+  }
+}
+
+async function downloadDirectMedia(job, directory, meta, resolved) {
+  const controller = new AbortController();
+  job.downloadController = controller;
+  const provider = providerLabel(meta);
+  const media = resolved.media;
+  const extension = media.extension || extensionFromUrl(media.url, "mp4");
+  const fileName = `source.${extension}`;
+
+  try {
+    const { finalPath, size } = await downloadRemoteMedia(
+      job,
+      directory,
+      media,
+      fileName,
+      ({ percent, downloadedBytes, totalBytes }) => {
+        updateJob(job, {
+          progress: Math.min(99, Math.max(1, Math.round(percent))),
+          message: totalBytes
+            ? `${formatMegabytes(downloadedBytes)} / ${formatMegabytes(totalBytes)}`
+            : `已下载 ${formatMegabytes(downloadedBytes)}`,
+        });
+      }
+    );
+
+    let width = Number(media.width) || meta.width;
+    let height = Number(media.height) || meta.height;
+    let duration = Number(media.duration) || meta.duration;
+    if ((media.type || "video") === "video") {
+      const video = await probeVideo(finalPath);
+      width = video.width || width;
+      height = video.height || height;
+      duration = video.duration || duration;
+    }
+
+    meta.kind = "video";
     meta.sourceFile = path.basename(finalPath);
-    meta.width = video.width || meta.width;
-    meta.height = video.height || meta.height;
-    meta.duration = video.duration || meta.duration;
+    meta.width = width;
+    meta.height = height;
+    meta.duration = duration;
+    meta.media = [
+      {
+        file: meta.sourceFile,
+        type: media.type || "video",
+        animated: false,
+        width,
+        height,
+        duration,
+        size,
+      },
+    ];
     await writeMeta(job.downloadId, meta);
 
     updateJob(job, {
@@ -517,6 +655,7 @@ async function downloadDouyinMedia(job, directory, meta, resolved) {
       message: "下载完成",
       output: {
         downloadId: job.downloadId,
+        kind: "video",
         file: meta.sourceFile,
         url: `/media/downloads/${encodeURIComponent(job.downloadId)}/${encodeURIComponent(
           meta.sourceFile
@@ -524,7 +663,120 @@ async function downloadDouyinMedia(job, directory, meta, resolved) {
       },
     });
   } catch (error) {
-    await fsp.rm(partialPath, { force: true }).catch(() => {});
+    if (job.cancelled || error.name === "AbortError") {
+      updateJob(job, { status: "cancelled", message: "已取消" });
+      return;
+    }
+    const detail = error.message && error.message.startsWith("HTTP ") ? error.message : "";
+    updateJob(job, {
+      status: "failed",
+      progress: 0,
+      error: `${provider}下载失败${detail ? `（${detail}）` : error.message ? `：${error.message}` : ""}`,
+    });
+  }
+}
+
+async function downloadGalleryMedia(job, directory, meta, resolved, autoRemoveWatermark) {
+  const controller = new AbortController();
+  job.downloadController = controller;
+  const provider = providerLabel(meta);
+  const total = resolved.gallery.length;
+  const gallery = resolved.gallery.map((item) => {
+    if (
+      meta.extractor === "Douyin" &&
+      !autoRemoveWatermark &&
+      item.watermarkedUrl
+    ) {
+      return { ...item, url: item.watermarkedUrl };
+    }
+    return item;
+  });
+
+  meta.kind = "gallery";
+  meta.media = [];
+  meta.mediaCount = total;
+  meta.animatedCount = gallery.filter((item) => item.animated).length;
+
+  try {
+    for (let index = 0; index < gallery.length; index += 1) {
+      if (job.cancelled) throw new Error("任务已取消");
+      const item = gallery[index];
+      const extension =
+        item.extension ||
+        extensionFromUrl(item.url, item.type === "image" ? "jpg" : "mp4");
+      const padLength = Math.max(2, String(total).length);
+      const fileName = `source-${String(index + 1).padStart(padLength, "0")}.${extension}`;
+      const label = mediaKindLabel(item);
+      updateJob(job, {
+        progress: Math.min(97, Math.max(1, Math.round((index / total) * 97))),
+        message: `正在下载第 ${index + 1} / ${total} 项 · ${label}`,
+      });
+
+      const { finalPath, size } = await downloadRemoteMedia(
+        job,
+        directory,
+        item,
+        fileName,
+        ({ percent, downloadedBytes, totalBytes }) => {
+          const progress = Math.min(
+            97,
+            Math.max(1, Math.round(((index + percent / 100) / total) * 97))
+          );
+          updateJob(job, {
+            progress,
+            message:
+              `第 ${index + 1} / ${total} 项 · ${label}` +
+              (totalBytes
+                ? ` · ${formatMegabytes(downloadedBytes)} / ${formatMegabytes(totalBytes)}`
+                : ` · ${formatMegabytes(downloadedBytes)}`),
+          });
+        }
+      );
+
+      let width = Number(item.width) || 0;
+      let height = Number(item.height) || 0;
+      let duration = Number(item.duration) || 0;
+      if (item.type === "video") {
+        const video = await probeVideo(finalPath);
+        width = video.width || width;
+        height = video.height || height;
+        duration = video.duration || duration;
+      }
+
+      meta.media.push({
+        file: path.basename(finalPath),
+        type: item.type === "image" ? "image" : "video",
+        animated: Boolean(item.animated),
+        width,
+        height,
+        duration,
+        size,
+      });
+    }
+
+    const first = meta.media[0];
+    meta.sourceFile = first.file;
+    meta.width = first.width || meta.width;
+    meta.height = first.height || meta.height;
+    meta.duration = meta.media.reduce((sum, item) => sum + (Number(item.duration) || 0), 0);
+    await writeMeta(job.downloadId, meta);
+
+    updateJob(job, {
+      status: "completed",
+      progress: 100,
+      message: `下载完成，共 ${total} 项`,
+      output: {
+        downloadId: job.downloadId,
+        kind: "gallery",
+        file: first.file,
+        url: `/media/downloads/${encodeURIComponent(job.downloadId)}/${encodeURIComponent(
+          first.file
+        )}`,
+        count: total,
+      },
+    });
+  } catch (error) {
+    await fsp.rm(directory, { recursive: true, force: true }).catch(() => {});
     if (job.cancelled || error.name === "AbortError") {
       updateJob(job, { status: "cancelled", message: "已取消" });
       return;
@@ -532,7 +784,7 @@ async function downloadDouyinMedia(job, directory, meta, resolved) {
     updateJob(job, {
       status: "failed",
       progress: 0,
-      error: error.message || "抖音视频下载失败",
+      error: error.message ? `${provider}下载失败：${error.message}` : `${provider}下载失败`,
     });
   }
 }
@@ -540,15 +792,21 @@ async function downloadDouyinMedia(job, directory, meta, resolved) {
 async function startDownloadJob(rawUrl, inspection, browser, autoRemoveWatermark = true) {
   const url = extractUrlFromText(rawUrl);
   if (!isSafeRemoteUrl(url, ALLOW_LOCAL_URLS)) {
-    throw new HttpError(400, "请输入有效的公网 HTTP 或 HTTPS 视频地址");
+    throw new HttpError(400, "请输入有效的公网 HTTP 或 HTTPS 内容地址");
   }
 
-  let resolvedDouyin = null;
+  let resolvedPlatform = null;
   if (isDouyinUrl(url)) {
     try {
-      resolvedDouyin = await resolveDouyinVideo(url);
+      resolvedPlatform = await resolveDouyinMedia(url);
     } catch (error) {
-      throw new HttpError(422, `抖音视频解析失败：${error.message}`);
+      throw new HttpError(422, `抖音解析失败：${error.message}`);
+    }
+  } else if (isXiaohongshuUrl(url)) {
+    try {
+      resolvedPlatform = await resolveXiaohongshuNote(url);
+    } catch (error) {
+      throw new HttpError(422, `小红书解析失败：${error.message}`);
     }
   }
 
@@ -556,7 +814,7 @@ async function startDownloadJob(rawUrl, inspection, browser, autoRemoveWatermark
   const directory = safeSubpath(DOWNLOAD_DIR, downloadId);
   fs.mkdirSync(directory, { recursive: true });
 
-  const sourceInspection = resolvedDouyin?.inspection || inspection;
+  const sourceInspection = resolvedPlatform?.inspection || inspection;
   const title = cleanTitle(sourceInspection?.title);
   const meta = {
     id: downloadId,
@@ -567,7 +825,10 @@ async function startDownloadJob(rawUrl, inspection, browser, autoRemoveWatermark
     duration: Number(sourceInspection?.duration) || 0,
     width: Number(sourceInspection?.width) || 0,
     height: Number(sourceInspection?.height) || 0,
-    watermarkFree: Boolean(resolvedDouyin && autoRemoveWatermark),
+    watermarkFree: Boolean(
+      resolvedPlatform &&
+        (sourceInspection?.extractor !== "Douyin" || autoRemoveWatermark)
+    ),
     thumbnail: sourceInspection?.thumbnail || "",
     createdAt: new Date().toISOString(),
     sourceFile: "",
@@ -581,13 +842,20 @@ async function startDownloadJob(rawUrl, inspection, browser, autoRemoveWatermark
     message: "准备下载",
   });
 
-  if (resolvedDouyin) {
+  if (resolvedPlatform?.gallery?.length) {
+    downloadGalleryMedia(job, directory, meta, resolvedPlatform, autoRemoveWatermark);
+    return job;
+  }
+
+  if (resolvedPlatform?.media) {
     const selectedMedia =
-      !autoRemoveWatermark && resolvedDouyin.watermarkedMedia
-        ? resolvedDouyin.watermarkedMedia
-        : resolvedDouyin.media;
-    downloadDouyinMedia(job, directory, meta, {
-      ...resolvedDouyin,
+      sourceInspection?.extractor === "Douyin" &&
+      !autoRemoveWatermark &&
+      resolvedPlatform.watermarkedMedia
+        ? resolvedPlatform.watermarkedMedia
+        : resolvedPlatform.media;
+    downloadDirectMedia(job, directory, meta, {
+      ...resolvedPlatform,
       media: selectedMedia,
     });
     return job;
@@ -1302,10 +1570,85 @@ async function handleApi(req, res, requestUrl) {
     }
     const meta = await readMeta(downloadId);
     if (!meta?.sourceFile) throw new HttpError(404, "视频记录不存在");
-    const target = safeSubpath(DOWNLOAD_DIR, path.join(downloadId, path.basename(meta.sourceFile)));
+    const mediaList =
+      Array.isArray(meta.media) && meta.media.length
+        ? meta.media
+        : [{ file: meta.sourceFile, type: "video", animated: false }];
+    const requestedFile = path.basename(String(searchParams.get("file") || ""));
+    const selected = requestedFile
+      ? mediaList.find((item) => path.basename(String(item?.file || "")) === requestedFile)
+      : mediaList[0];
+    if (!selected?.file) throw new HttpError(404, "媒体文件不存在");
+
+    const target = safeSubpath(
+      DOWNLOAD_DIR,
+      path.join(downloadId, path.basename(selected.file))
+    );
     const title = cleanTitle(meta.title, "视频");
-    const suffix = meta.watermarkFree === false ? "_原片" : "_无水印";
-    await serveFile(req, res, target, { downloadName: `${title}${suffix}.mp4` });
+    const extension = path.extname(target);
+    let downloadName;
+    if (meta.kind === "gallery" || requestedFile) {
+      const index = Math.max(0, mediaList.indexOf(selected)) + 1;
+      const indexText = String(index).padStart(Math.max(2, String(mediaList.length).length), "0");
+      downloadName = `${title}-${indexText}-${mediaKindLabel(selected)}${extension}`;
+    } else {
+      const suffix = meta.watermarkFree === false ? "_原片" : "_无水印";
+      downloadName = `${title}${suffix}${extension || ".mp4"}`;
+    }
+    await serveFile(req, res, target, { downloadName });
+    return true;
+  }
+
+  if (req.method === "GET" && pathname === "/api/download-archive") {
+    const downloadId = String(searchParams.get("id") || "");
+    if (!/^[a-f0-9]{8,32}$/i.test(downloadId)) {
+      throw new HttpError(400, "下载参数无效");
+    }
+    const meta = await readMeta(downloadId);
+    if (!meta?.sourceFile) throw new HttpError(404, "下载记录不存在");
+    const mediaList =
+      Array.isArray(meta.media) && meta.media.length
+        ? meta.media
+        : [{ file: meta.sourceFile, type: "video", animated: false }];
+    const files = [];
+    for (const item of mediaList) {
+      const file = path.basename(String(item?.file || ""));
+      if (!file) continue;
+      const target = safeSubpath(DOWNLOAD_DIR, path.join(downloadId, file));
+      try {
+        const stat = await fsp.stat(target);
+        if (stat.isFile()) files.push({ item, file, target, index: files.length + 1 });
+      } catch {
+        continue;
+      }
+    }
+    if (!files.length) throw new HttpError(404, "没有可打包的文件");
+
+    const title = cleanTitle(meta.title, "净影下载");
+    const safeTitle = safeFilePart(title, "jingying-download");
+    const fallbackName = `${downloadId}.zip`;
+    const encodedName = encodeURIComponent(`${safeTitle}.zip`);
+    res.writeHead(200, {
+      "Content-Type": "application/zip",
+      "Content-Disposition": `attachment; filename="${fallbackName}"; filename*=UTF-8''${encodedName}`,
+      "Cache-Control": "no-store",
+      "X-Content-Type-Options": "nosniff",
+    });
+
+    const archive = archiver("zip", { zlib: { level: 1 } });
+    archive.on("warning", (error) => {
+      if (error.code !== "ENOENT") res.destroy(error);
+    });
+    archive.on("error", (error) => res.destroy(error));
+    archive.pipe(res);
+    for (const { item, file, target, index } of files) {
+      const indexText = String(index).padStart(Math.max(2, String(files.length).length), "0");
+      const extension = path.extname(file);
+      archive.file(target, {
+        name: `${indexText}-${mediaKindLabel(item)}${extension}`,
+      });
+    }
+    await archive.finalize();
     return true;
   }
 

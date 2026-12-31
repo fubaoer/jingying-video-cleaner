@@ -173,6 +173,175 @@ function chooseDouyinVideoSource(video) {
   );
 }
 
+function normalizeDouyinMediaUrl(value) {
+  const raw = String(value || "").trim();
+  if (!raw) return "";
+  try {
+    const parsed = new URL(raw);
+    if (parsed.protocol === "http:") parsed.protocol = "https:";
+    return ["http:", "https:"].includes(parsed.protocol) ? parsed.href : "";
+  } catch {
+    return "";
+  }
+}
+
+function imageExtension(url) {
+  let pathname = String(url || "").toLowerCase();
+  try {
+    pathname = new URL(url).pathname.toLowerCase();
+  } catch {
+    pathname = pathname.split(/[?#]/)[0];
+  }
+  if (pathname.includes("webp")) return "webp";
+  if (pathname.includes("png")) return "png";
+  return "jpg";
+}
+
+function findAwemeInPayload(payload, awemeId = "") {
+  if (payload?.aweme_detail && (!awemeId || payload.aweme_detail.aweme_id === awemeId)) {
+    return payload.aweme_detail;
+  }
+  const list = Array.isArray(payload?.aweme_list) ? payload.aweme_list : [];
+  if (awemeId) return list.find((item) => item?.aweme_id === awemeId) || null;
+  return null;
+}
+
+function buildDouyinMediaResult(detail, options = {}) {
+  const webpageUrl = options.webpageUrl || "";
+  const headers = {
+    "User-Agent": DOUYIN_UA,
+    Referer: "https://www.douyin.com/",
+  };
+  if (options.cookieHeader) headers.Cookie = options.cookieHeader;
+
+  const title = String(
+    detail.desc || detail.preview_title || `抖音作品 ${detail.aweme_id || ""}`
+  ).trim();
+  const uploader = String(detail.author?.nickname || "").slice(0, 120);
+
+  if (Array.isArray(detail.images) && detail.images.length) {
+    const gallery = [];
+    for (const image of detail.images) {
+      const still = normalizeDouyinMediaUrl(
+        image.url_list?.find((item) => normalizeDouyinMediaUrl(item)) ||
+          image.watermark_free_download_url_list?.find((item) => normalizeDouyinMediaUrl(item)) ||
+          image.download_url_list?.find((item) => normalizeDouyinMediaUrl(item)) ||
+          image.mask_url_list?.find((item) => normalizeDouyinMediaUrl(item))
+      );
+      const videoSource = chooseDouyinVideoSource(image.video);
+      const videoUrl = normalizeDouyinMediaUrl(
+        videoSource?.url_list?.find((item) => normalizeDouyinMediaUrl(item))
+      );
+      const animated = Boolean(videoUrl && Number(image.video?.duration) > 0);
+      const mediaUrl = animated ? videoUrl : still;
+      if (!mediaUrl) continue;
+
+      const watermarkedUrl = animated
+        ? normalizeDouyinMediaUrl(
+            image.video?.download_addr?.url_list?.find((item) => normalizeDouyinMediaUrl(item))
+          ) || videoUrl
+        : normalizeDouyinMediaUrl(
+            image.download_url_list?.find((item) => normalizeDouyinMediaUrl(item))
+          ) || still;
+
+      gallery.push({
+        type: animated ? "video" : "image",
+        animated,
+        url: mediaUrl,
+        watermarkedUrl,
+        extension: animated ? "mp4" : imageExtension(still),
+        width:
+          Number(videoSource?.width) ||
+          Number(image.video?.width) ||
+          Number(image.width) ||
+          0,
+        height:
+          Number(videoSource?.height) ||
+          Number(image.video?.height) ||
+          Number(image.height) ||
+          0,
+        duration: animated ? Number(image.video?.duration) / 1000 : 0,
+        thumbnail:
+          still ||
+          normalizeDouyinMediaUrl(image.video?.cover?.url_list?.[0]) ||
+          normalizeDouyinMediaUrl(image.video?.origin_cover?.url_list?.[0]),
+        headers,
+      });
+    }
+
+    if (!gallery.length) throw new Error("没有找到抖音图文作品的下载地址");
+
+    const first = gallery[0];
+    return {
+      inspection: {
+        title,
+        duration: gallery.reduce((sum, item) => sum + item.duration, 0),
+        thumbnail: first.thumbnail || first.url,
+        uploader,
+        extractor: "Douyin",
+        webpageUrl,
+        width: first.width,
+        height: first.height,
+        watermarkFree: true,
+        kind: "gallery",
+        mediaCount: gallery.length,
+        animatedCount: gallery.filter((item) => item.animated).length,
+      },
+      media: null,
+      watermarkedMedia: null,
+      gallery,
+    };
+  }
+
+  const source = chooseDouyinVideoSource(detail.video);
+  const videoUrl = normalizeDouyinMediaUrl(
+    source?.url_list?.find((item) => normalizeDouyinMediaUrl(item))
+  );
+  if (!videoUrl) throw new Error("没有找到抖音视频播放地址");
+
+  const watermarkedUrl = normalizeDouyinMediaUrl(
+    detail.video?.download_addr?.url_list?.find((item) => normalizeDouyinMediaUrl(item))
+  );
+  const thumbnail = normalizeDouyinMediaUrl(
+    detail.video?.cover?.url_list?.find((item) => normalizeDouyinMediaUrl(item)) ||
+      detail.video?.origin_cover?.url_list?.find((item) => normalizeDouyinMediaUrl(item)) ||
+      detail.author?.avatar_thumb?.url_list?.[0]
+  );
+
+  return {
+    inspection: {
+      title,
+      duration: (Number(detail.duration) || Number(detail.video?.duration) || 0) / 1000,
+      thumbnail,
+      uploader,
+      extractor: "Douyin",
+      webpageUrl,
+      width: Number(source?.width) || Number(detail.video?.width) || 0,
+      height: Number(source?.height) || Number(detail.video?.height) || 0,
+      watermarkFree: true,
+      kind: "video",
+      mediaCount: 1,
+      animatedCount: 0,
+    },
+    media: {
+      url: videoUrl,
+      extension: "mp4",
+      type: "video",
+      animated: false,
+      headers,
+    },
+    watermarkedMedia: watermarkedUrl
+      ? {
+          url: watermarkedUrl,
+          extension: "mp4",
+          type: "video",
+          animated: false,
+          headers,
+        }
+      : null,
+  };
+}
+
 async function extractDouyinDomVideo(page) {
   await page.waitForFunction(
     () =>
@@ -227,9 +396,9 @@ async function extractDouyinDomVideo(page) {
   });
 }
 
-async function resolveDouyinVideo(url) {
+async function resolveDouyinMedia(url) {
   if (!isDouyinUrl(url)) {
-    throw new Error("不是有效的抖音视频地址");
+    throw new Error("不是有效的抖音链接");
   }
 
   const cached = detailCache.get(url);
@@ -253,22 +422,39 @@ async function resolveDouyinVideo(url) {
       userAgent: DOUYIN_UA,
     });
     const page = await context.newPage();
-    const detailResponse = page
-      .waitForResponse(
-        (response) =>
-          response.url().includes("/aweme/v1/web/aweme/detail/") &&
-          response.status() === 200,
-        { timeout: 15000 }
-      )
-      .then((response) => response.json())
-      .catch(() => null);
+    const pendingPayloads = [];
+    const collectPayload = (response) => {
+      if (
+        response.status() !== 200 ||
+        !/\/aweme\/v1\/web\/aweme\/(?:detail|post)\//.test(response.url())
+      ) {
+        return;
+      }
+      pendingPayloads.push(response.json().catch(() => null));
+    };
+    page.on("response", collectPayload);
 
     await page.goto(url, {
       waitUntil: "domcontentloaded",
       timeout: 30000,
     });
-    const finalPath = new URL(page.url()).pathname;
+    const finalUrl = page.url();
+    const finalPath = new URL(finalUrl).pathname;
+    const awemeId = finalPath.match(/\/(?:note|video)\/(\d{8,})/)?.[1] || "";
     let detail = null;
+    const deadline = Date.now() + 8000;
+    while (Date.now() < deadline && !detail) {
+      if (pendingPayloads.length) {
+        const payloads = await Promise.all(pendingPayloads.splice(0));
+        for (const payload of payloads) {
+          detail = findAwemeInPayload(payload, awemeId);
+          if (detail) break;
+        }
+      }
+      if (!detail) await page.waitForTimeout(250);
+    }
+    page.off("response", collectPayload);
+
     let title = "";
     let durationMs = 0;
     let width = 0;
@@ -278,51 +464,40 @@ async function resolveDouyinVideo(url) {
     let videoUrl = "";
     let watermarkedUrl = "";
 
-    if (!finalPath.startsWith("/note/")) {
-      const detailPayload = await detailResponse;
-      detail = detailPayload?.aweme_detail;
-    }
-
     if (detail) {
-      if (detail.images?.length && !detail.video) {
-        throw new Error("该抖音内容不是可下载的视频");
-      }
-      const source = chooseDouyinVideoSource(detail.video);
-      videoUrl = source?.url_list?.[0] || "";
-      watermarkedUrl =
-        detail.video?.download_addr?.url_list?.[0] ||
-        detail.video?.play_addr?.url_list?.[0] ||
-        "";
-      width = Number(source?.width) || Number(detail.video?.width) || 0;
-      height = Number(source?.height) || Number(detail.video?.height) || 0;
-      durationMs = Number(detail.duration) || Number(detail.video?.duration) || 0;
-      thumbnail =
-        detail.video?.cover?.url_list?.[0] ||
-        detail.video?.origin_cover?.url_list?.[0] ||
-        detail.author?.avatar_thumb?.url_list?.[0] ||
-        "";
-      title = detail.desc || detail.preview_title || `抖音视频 ${detail.aweme_id}`;
-      uploader = detail.author?.nickname || "";
-    } else {
-      const domVideo = await extractDouyinDomVideo(page).catch(() => null);
-      if (!domVideo?.videoUrl) throw new Error("没有找到抖音视频播放地址");
-      videoUrl = domVideo.videoUrl;
-      width = domVideo.width;
-      height = domVideo.height;
-      durationMs = domVideo.duration * 1000;
-      thumbnail = domVideo.thumbnail;
-      uploader = domVideo.uploader;
-      title = domVideo.title || "抖音视频";
+      const cookies = await context.cookies("https://www.douyin.com");
+      const cookieHeader = cookies
+        .filter((cookie) => cookie.name && cookie.value)
+        .map((cookie) => `${cookie.name}=${cookie.value}`)
+        .join("; ");
+      const value = buildDouyinMediaResult(detail, { webpageUrl: url, cookieHeader });
+      detailCache.set(url, {
+        value,
+        expiresAt: Date.now() + CACHE_TTL_MS,
+      });
+      return value;
     }
 
-    if (!videoUrl) throw new Error("没有找到抖音视频播放地址");
+    const domVideo = await extractDouyinDomVideo(page).catch(() => null);
+    if (!domVideo?.videoUrl) throw new Error("没有找到抖音作品的下载地址");
+    videoUrl = domVideo.videoUrl;
+    width = domVideo.width;
+    height = domVideo.height;
+    durationMs = domVideo.duration * 1000;
+    thumbnail = domVideo.thumbnail;
+    uploader = domVideo.uploader;
+    title = domVideo.title || "抖音作品";
 
     const cookies = await context.cookies("https://www.douyin.com");
     const cookieHeader = cookies
       .filter((cookie) => cookie.name && cookie.value)
       .map((cookie) => `${cookie.name}=${cookie.value}`)
       .join("; ");
-
+    const headers = {
+      "User-Agent": DOUYIN_UA,
+      Referer: "https://www.douyin.com/",
+      Cookie: cookieHeader,
+    };
     const value = {
       inspection: {
         title,
@@ -334,23 +509,24 @@ async function resolveDouyinVideo(url) {
         width,
         height,
         watermarkFree: true,
+        kind: "video",
+        mediaCount: 1,
+        animatedCount: 0,
       },
       media: {
         url: videoUrl,
-        headers: {
-          "User-Agent": DOUYIN_UA,
-          Referer: "https://www.douyin.com/",
-          Cookie: cookieHeader,
-        },
+        extension: "mp4",
+        type: "video",
+        animated: false,
+        headers,
       },
       watermarkedMedia: watermarkedUrl
         ? {
             url: watermarkedUrl,
-            headers: {
-              "User-Agent": DOUYIN_UA,
-              Referer: "https://www.douyin.com/",
-              Cookie: cookieHeader,
-            },
+            extension: "mp4",
+            type: "video",
+            animated: false,
+            headers,
           }
         : null,
     };
@@ -395,8 +571,12 @@ async function getDouyinCookieFile(url) {
 }
 
 module.exports = {
+  buildDouyinMediaResult,
+  chooseDouyinVideoSource,
+  findAwemeInPayload,
   getDouyinCookieFile,
   isDouyinUrl,
-  resolveDouyinVideo,
+  resolveDouyinMedia,
+  resolveDouyinVideo: resolveDouyinMedia,
   toNetscapeCookieFile,
 };

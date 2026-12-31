@@ -26,6 +26,13 @@ test("URL is extracted from Douyin share text", () => {
   );
 });
 
+test("URL is extracted from Xiaohongshu share text", () => {
+  assert.equal(
+    extractUrlFromText("复制本条信息，打开小红书 https://xhslink.com/o/56UK4WdThev 后查看"),
+    "https://xhslink.com/o/56UK4WdThev"
+  );
+});
+
 test("URL validation allows public HTTP addresses", () => {
   assert.equal(isSafeRemoteUrl("https://example.com/video/123"), true);
   assert.equal(isSafeRemoteUrl("http://media.example.org/clip.mp4"), true);

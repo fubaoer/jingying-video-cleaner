@@ -6,7 +6,7 @@
     <meta name="color-scheme" content="light" />
     <title>净影 · 视频下载与去水印</title>
     <link rel="icon" href="/favicon.svg" type="image/svg+xml" />
-    <link rel="stylesheet" href="/styles.css?v=7" />
+    <link rel="stylesheet" href="/styles.css?v=9" />
   </head>
   <body>
     <div class="app-shell">
@@ -44,12 +44,12 @@
             <span class="section-index">01</span>
             <div>
               <p>来源</p>
-              <h1>视频地址</h1>
+              <h1>内容地址</h1>
             </div>
           </div>
 
           <form class="url-form" id="sourceForm">
-            <label class="field-label" for="videoUrl">视频链接或分享文案</label>
+            <label class="field-label" for="videoUrl">视频、图文链接或分享文案</label>
             <div class="url-control">
               <i data-lucide="link-2"></i>
               <input
@@ -58,13 +58,13 @@
                 type="text"
                 inputmode="url"
                 autocomplete="url"
-                placeholder="粘贴视频链接或分享文案"
+                placeholder="粘贴视频、图文或分享文案"
                 required
               />
             </div>
             <button class="button primary full" id="inspectButton" type="submit">
               <i data-lucide="search"></i>
-              <span>解析视频</span>
+              <span>解析内容</span>
             </button>
           </form>
 
@@ -208,6 +208,10 @@
               <span>无预览内容</span>
             </div>
 
+            <div class="gallery-frame is-hidden" id="galleryFrame">
+              <div class="gallery-grid" id="galleryGrid"></div>
+            </div>
+
             <div class="video-frame is-hidden" id="videoFrame">
               <video id="video" playsinline preload="metadata"></video>
               <div class="selection-layer" id="selectionLayer" aria-label="水印框选区域">
@@ -262,7 +266,7 @@
 
           <div class="inspector-disabled" id="inspectorDisabled">
             <i data-lucide="mouse-pointer-2"></i>
-            <span>尚未选择视频</span>
+            <span id="inspectorDisabledText">尚未选择视频</span>
           </div>
 
           <div class="inspector-content is-hidden" id="inspectorContent">
@@ -392,7 +396,43 @@
       </section>
     </div>
 
+    <div class="modal-backdrop is-hidden" id="downloadDialog">
+      <section
+        class="confirm-dialog download-confirm-dialog"
+        role="dialog"
+        aria-modal="true"
+        aria-labelledby="downloadDialogTitle"
+        aria-describedby="downloadDialogDescription"
+      >
+        <span class="confirm-dialog-icon"><i data-lucide="download"></i></span>
+        <p class="confirm-dialog-kicker">浏览器下载</p>
+        <h2 id="downloadDialogTitle">下载多个文件？</h2>
+        <p id="downloadDialogDescription">
+          <b id="downloadDialogName"></b><span id="downloadDialogSuffix"></span>
+        </p>
+        <div class="download-confirm-hint">
+          <i data-lucide="info"></i>
+          <span
+            >浏览器可能会要求你同意下载多个文件，请在弹出的浏览器提示中点击“允许”。</span
+          >
+        </div>
+        <div class="confirm-dialog-actions">
+          <button class="button secondary" id="cancelDownloadDialogButton" type="button">
+            取消
+          </button>
+          <button
+            class="button primary"
+            id="confirmDownloadDialogButton"
+            type="button"
+          >
+            <i data-lucide="download"></i>
+            <span>开始下载</span>
+          </button>
+        </div>
+      </section>
+    </div>
+
     <script src="/vendor/lucide.js?v=1"></script>
-    <script src="/app.js?v=12"></script>
+    <script src="/app.js?v=14"></script>
   </body>
 </html>
